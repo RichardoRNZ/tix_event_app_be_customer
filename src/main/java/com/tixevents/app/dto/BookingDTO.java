@@ -16,6 +16,7 @@ public class BookingDTO extends BaseDTO {
     private LocalDateTime date;
     private String status;
     private String userName;
+    private String eventUuid;
     private String eventName;
     private String idempotencyKey;
     private LocalDateTime expiresAt;

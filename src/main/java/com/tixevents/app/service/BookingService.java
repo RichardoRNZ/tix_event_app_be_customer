@@ -2,16 +2,22 @@ package com.tixevents.app.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tixevents.app.dto.BookingDTO;
 import com.tixevents.app.dto.BookingRequest;
 import com.tixevents.app.entity.Booking;
 import com.tixevents.app.entity.BookingDetail;
 import com.tixevents.app.entity.BookingOutbox;
+import com.tixevents.app.entity.Event;
+import com.tixevents.app.entity.SeatDetails;
 import com.tixevents.app.entity.User;
 import com.tixevents.app.exception.SeatAlreadyBookedException;
 import com.tixevents.app.entity.Transaction;
+import com.tixevents.app.mapper.BookingMapper;
 import com.tixevents.app.repository.BookingDetailRepository;
 import com.tixevents.app.repository.BookingOutboxRepository;
 import com.tixevents.app.repository.BookingRepository;
+import com.tixevents.app.repository.EventRepository;
+import com.tixevents.app.repository.SeatDetailsRepository;
 import com.tixevents.app.repository.TransactionRepository;
 import com.tixevents.app.repository.UserRepository;
 
@@ -31,10 +37,12 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 import com.tixevents.app.config.RabbitConfig;
@@ -50,20 +58,27 @@ public class BookingService {
     private final BookingOutboxRepository bookingOutboxRepository;
     private final TransactionRepository transactionRepository;
     private final UserRepository userRepository;
+    private final SeatDetailsRepository seatDetailsRepository;
+    private final EventRepository eventRepository;
+    private final BookingMapper bookingMapper;
     private final ObjectMapper objectMapper;
     private final RabbitTemplate rabbitTemplate;
 
     @Transactional
-    public Booking createBooking(BookingRequest.CreateBookingRequest request, String userEmail) {
+    public BookingDTO createBooking(BookingRequest.CreateBookingRequest request, String userEmail) {
         Optional<Booking> existingBooking = bookingRepository.findByIdempotencyKey(request.getIdempotencyKey());
         if (existingBooking.isPresent()) {
-            return existingBooking.get();
+            return bookingMapper.toDto(existingBooking.get());
         }
 
         User user = userRepository.findByEmail(userEmail)
                 .orElseThrow(() -> new IllegalArgumentException("User not found"));
 
-        List<Long> activeSeatDetailsIds = bookingDetailRepository.findActiveSeatDetailsIds(request.getSeatDetailsIds());
+        Event event = resolveEvent(request.getEventUuid());
+        List<SeatDetails> seats = resolveSeatDetails(request.getSeatDetailsIds());
+        List<Long> seatDetailsIds = seats.stream().map(SeatDetails::getId).toList();
+
+        List<Long> activeSeatDetailsIds = bookingDetailRepository.findActiveSeatDetailsIds(seatDetailsIds);
         if (!activeSeatDetailsIds.isEmpty()) {
             throw new SeatAlreadyBookedException("One or more seats are already booked: " + activeSeatDetailsIds);
         }
@@ -74,19 +89,22 @@ public class BookingService {
         booking.setDate(LocalDateTime.now());
         booking.setStatus("PENDING");
         booking.setUserName(user.getName());
-        booking.setEventName(request.getEventName() != null ? request.getEventName() : "Symphony of The Night");
+        booking.setEvent(event);
+        
         booking.setIdempotencyKey(request.getIdempotencyKey());
         booking.setExpiresAt(LocalDateTime.now().plusMinutes(10));
 
-        BigDecimal seatPrice = request.getPrice() != null ? request.getPrice() : BigDecimal.valueOf(500000);
-
         List<BookingDetail> details = new ArrayList<>();
-        for (int i = 0; i < request.getSeatDetailsIds().size(); i++) {
-            Long seatDetailsId = request.getSeatDetailsIds().get(i);
+        for (int i = 0; i < seats.size(); i++) {
+            SeatDetails seat = seats.get(i);
+            Long seatDetailsId = seat.getId();
+            if (seat.getPrice() == null) {
+                throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_CONTENT, "Seat has no price: " + seat.getUuid());
+            }
             BookingDetail detail = new BookingDetail();
             detail.setBooking(booking);
             detail.setSeatDetailsId(seatDetailsId);
-            detail.setPrice(seatPrice);
+            detail.setPrice(seat.getPrice());
             detail.setIsActive(true);
             if (request.getSeatNumbers() != null && request.getSeatNumbers().size() > i) {
                 detail.setSeatNumber(request.getSeatNumbers().get(i));
@@ -118,7 +136,49 @@ public class BookingService {
         }
         bookingOutboxRepository.save(outbox);
 
-        return savedBooking;
+        return bookingMapper.toDto(savedBooking);
+    }
+
+  
+    private Event resolveEvent(String rawUuid) {
+        UUID uuid;
+        try {
+            uuid = UUID.fromString(rawUuid);
+        } catch (IllegalArgumentException | NullPointerException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid event UUID: " + rawUuid);
+        }
+        return eventRepository.findByUuid(uuid)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Event not found: " + uuid));
+    }
+
+   
+    private String eventNameOf(Booking booking) {
+        return booking.getEvent() != null ? booking.getEvent().getName() : null;
+    }
+
+    /** Urutan hasil = urutan request (penting buat mencocokkan seatNumbers[i]). */
+    private List<SeatDetails> resolveSeatDetails(List<String> uuidStrings) {
+        List<UUID> uuids = new ArrayList<>();
+        for (String raw : uuidStrings) {
+            try {
+                uuids.add(UUID.fromString(raw));
+            } catch (IllegalArgumentException | NullPointerException e) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid seat UUID: " + raw);
+            }
+        }
+
+        Map<UUID, SeatDetails> seatByUuid = seatDetailsRepository.findAllByUuidIn(new HashSet<>(uuids)).stream()
+                .collect(Collectors.toMap(SeatDetails::getUuid, s -> s));
+
+        List<SeatDetails> seats = new ArrayList<>();
+        for (UUID uuid : uuids) {
+            SeatDetails seat = seatByUuid.get(uuid);
+            if (seat == null) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Seat not found: " + uuid);
+            }
+            seats.add(seat);
+        }
+        return seats;
     }
 
     // tidak menggunakan payment gateway
@@ -179,7 +239,7 @@ public class BookingService {
 
             rabbitTemplate.convertAndSend(RabbitConfig.EXCHANGE, "payment.failed",
                     buildPayload("FAILED", booking.getNoBooking(), customerEmail, customerName,
-                            booking.getEventName(), seatNumbers, totalPrice, null));
+                            eventNameOf(booking), seatNumbers, totalPrice, null));
 
             return failedBooking;
         }
@@ -198,7 +258,7 @@ public class BookingService {
 
         rabbitTemplate.convertAndSend(RabbitConfig.EXCHANGE, "payment.completed",
                 buildPayload("CONFIRMED", savedBooking.getNoBooking(), customerEmail, customerName,
-                        savedBooking.getEventName(), seatNumbers, totalPrice, savedTransaction.getId()));
+                        eventNameOf(savedBooking), seatNumbers, totalPrice, savedTransaction.getId()));
 
         return savedBooking;
     }
@@ -236,7 +296,7 @@ public class BookingService {
         if (customerEmail != null) {
             rabbitTemplate.convertAndSend(RabbitConfig.EXCHANGE, "payment.failed",
                     buildPayload("EXPIRED", booking.getNoBooking(), customerEmail, customerName,
-                            booking.getEventName(), seatNumbers, totalPrice, null));
+                            eventNameOf(booking), seatNumbers, totalPrice, null));
         }
 
         log.info("Booking {} successfully marked as EXPIRED and seats released", booking.getNoBooking());

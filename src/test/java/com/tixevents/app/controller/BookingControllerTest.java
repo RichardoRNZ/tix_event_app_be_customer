@@ -13,6 +13,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
 
@@ -35,6 +36,7 @@ import org.springframework.http.MediaType;
 
 import com.tixevents.app.config.SecurityConfig;
 import com.tixevents.app.dto.BookingDTO;
+import com.tixevents.app.dto.BookingDetailDTO;
 import com.tixevents.app.entity.Booking;
 import com.tixevents.app.entity.User;
 import com.tixevents.app.exception.SeatAlreadyBookedException;
@@ -52,7 +54,7 @@ class BookingControllerTest extends AbstractControllerTest {
     private static final String ADMIN = "admin@x.com";
 
     private static final String CREATE_JSON =
-            "{\"seatDetailsIds\":[101,102],\"idempotencyKey\":\"idem-1\",\"eventName\":\"Concert\",\"seatNumbers\":[\"A1\",\"A2\"]}";
+            "{\"seatDetailsIds\":[101,102],\"idempotencyKey\":\"idem-1\",\"eventUuid\":\"33333333-3333-3333-3333-333333333333\",\"seatNumbers\":[\"A1\",\"A2\"]}";
     private static final String PAY_JSON =
             "{\"noBooking\":\"BKG-ABC1\",\"isPaid\":true,\"idempotencyKey\":\"pay-1\",\"paymentMethod\":\"VA\"}";
 
@@ -79,8 +81,18 @@ class BookingControllerTest extends AbstractControllerTest {
         @Test
         @DisplayName("201 - creates booking for authenticated user")
         void createSuccess() throws Exception {
-            Booking b = booking(1L, userEntity(1L, OWNER, false), "PENDING");
-            when(bookingService.createBooking(any(), eq(OWNER))).thenReturn(b);
+            BookingDetailDTO detail = new BookingDetailDTO();
+            detail.setSeatDetailsId(101L);
+            detail.setSeatNumber("A1");
+            detail.setPrice(BigDecimal.valueOf(500000));
+
+            BookingDTO dto = new BookingDTO();
+            dto.setId(1L);
+            dto.setUserId(1L);
+            dto.setNoBooking("BKG-ABC1");
+            dto.setStatus("PENDING");
+            dto.setBookingDetails(List.of(detail));
+            when(bookingService.createBooking(any(), eq(OWNER))).thenReturn(dto);
 
             mockMvc.perform(post("/api/bookings").with(user(OWNER).roles("USER"))
                             .contentType(MediaType.APPLICATION_JSON).content(CREATE_JSON))

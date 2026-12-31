@@ -42,9 +42,9 @@ public class BookingController {
     public ResponseEntity<BookingDTO> createBooking(@Valid @RequestBody BookingRequest.CreateBookingRequest request, Authentication authentication) {
         String userEmail = authentication.getName();
         log.info("Create booking request received for user: {}", userEmail);
-        Booking booking = service.createBooking(request, userEmail);
+        BookingDTO booking = service.createBooking(request, userEmail);
         log.info("Booking created successfully: {} for user: {}", booking.getNoBooking(), userEmail);
-        return new ResponseEntity<>(mapper.toDto(booking), HttpStatus.CREATED);
+        return new ResponseEntity<>(booking, HttpStatus.CREATED);
     }
 
     @PostMapping("/payment")

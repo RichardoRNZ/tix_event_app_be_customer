@@ -17,16 +17,15 @@ public class BookingRequest {
     @AllArgsConstructor
     public static class CreateBookingRequest {
         @NotEmpty(message = "Seat details IDs cannot be empty")
-        private List<Long> seatDetailsIds;
+        private List<String> seatDetailsIds;
 
         @NotNull(message = "Idempotency key is required")
         private String idempotencyKey;
 
-        private String eventName;
+        @NotBlank(message = "Event UUID is required")
+        private String eventUuid;
 
         private List<String> seatNumbers;
-
-        private BigDecimal price;
     }
 
     @Data

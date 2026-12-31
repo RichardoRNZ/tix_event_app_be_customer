@@ -17,6 +17,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -29,20 +30,29 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tixevents.app.config.RabbitConfig;
+import com.tixevents.app.dto.BookingDTO;
 import com.tixevents.app.dto.BookingRequest;
 import com.tixevents.app.entity.Booking;
 import com.tixevents.app.entity.BookingDetail;
 import com.tixevents.app.entity.BookingOutbox;
+import com.tixevents.app.entity.Event;
+import com.tixevents.app.entity.SeatDetails;
 import com.tixevents.app.entity.Transaction;
 import com.tixevents.app.entity.User;
 import com.tixevents.app.exception.SeatAlreadyBookedException;
+import com.tixevents.app.mapper.BookingDetailMapperImpl;
+import com.tixevents.app.mapper.BookingMapper;
+import com.tixevents.app.mapper.BookingMapperImpl;
 import com.tixevents.app.repository.BookingDetailRepository;
 import com.tixevents.app.repository.BookingOutboxRepository;
 import com.tixevents.app.repository.BookingRepository;
+import com.tixevents.app.repository.EventRepository;
+import com.tixevents.app.repository.SeatDetailsRepository;
 import com.tixevents.app.repository.TransactionRepository;
 import com.tixevents.app.repository.UserRepository;
 
@@ -55,22 +65,60 @@ class BookingServiceTest {
     @Mock private BookingOutboxRepository bookingOutboxRepository;
     @Mock private TransactionRepository transactionRepository;
     @Mock private UserRepository userRepository;
+    @Mock private SeatDetailsRepository seatDetailsRepository;
+    @Mock private EventRepository eventRepository;
     @Mock private RabbitTemplate rabbitTemplate;
 
+    private static final UUID EVENT_UUID = UUID.fromString("33333333-3333-3333-3333-333333333333");
+
+    private static final UUID SEAT_UUID_1 = UUID.fromString("11111111-1111-1111-1111-111111111111");
+    private static final UUID SEAT_UUID_2 = UUID.fromString("22222222-2222-2222-2222-222222222222");
+
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private BookingMapper bookingMapper;
     private BookingService bookingService;
 
     @BeforeEach
     void setUp() {
+        // pakai mapper asli (bukan mock) supaya mapping entity -> DTO ikut teruji
+        BookingMapperImpl mapperImpl = new BookingMapperImpl();
+        ReflectionTestUtils.setField(mapperImpl, "bookingDetailMapper", new BookingDetailMapperImpl());
+        bookingMapper = mapperImpl;
+
         bookingService = new BookingService(
                 bookingRepository,
                 bookingDetailRepository,
                 bookingOutboxRepository,
                 transactionRepository,
                 userRepository,
+                seatDetailsRepository,
+                eventRepository,
+                bookingMapper,
                 objectMapper,
                 rabbitTemplate
         );
+    }
+
+    // SeatDetails immutable (tanpa setter): isi field lewat reflection (sama seperti Event)
+    private SeatDetails seat(UUID uuid, Long id, BigDecimal price) {
+        SeatDetails s = new SeatDetails();
+        ReflectionTestUtils.setField(s, "id", id);
+        ReflectionTestUtils.setField(s, "uuid", uuid);
+        ReflectionTestUtils.setField(s, "price", price);
+        return s;
+    }
+
+    // Event immutable (tanpa setter): isi field lewat reflection supaya nggak perlu stubbing mock
+    private Event event(UUID uuid, Long id, String name) {
+        Event e = new Event();
+        ReflectionTestUtils.setField(e, "id", id);
+        ReflectionTestUtils.setField(e, "uuid", uuid);
+        ReflectionTestUtils.setField(e, "name", name);
+        return e;
+    }
+
+    private void givenEvent(String name) {
+        when(eventRepository.findByUuid(EVENT_UUID)).thenReturn(Optional.of(event(EVENT_UUID, 7L, name)));
     }
 
     private User sampleUser() {
@@ -88,7 +136,7 @@ class BookingServiceTest {
         booking.setNoBooking("BKG-123456");
         booking.setStatus(status);
         booking.setExpiresAt(expiresAt);
-        booking.setEventName("Symphony of The Night");
+        booking.setEvent(event(EVENT_UUID, 7L, "Symphony of The Night"));
 
         BookingDetail detail1 = new BookingDetail();
         detail1.setId(101L);
@@ -118,9 +166,9 @@ class BookingServiceTest {
             Booking existing = sampleBooking("PENDING", LocalDateTime.now().plusMinutes(10));
             when(bookingRepository.findByIdempotencyKey("idem-key-1")).thenReturn(Optional.of(existing));
 
-            Booking result = bookingService.createBooking(req, "john@example.com");
+            BookingDTO result = bookingService.createBooking(req, "john@example.com");
 
-            assertEquals(existing, result);
+            assertEquals(existing.getNoBooking(), result.getNoBooking());
             verify(bookingRepository, never()).saveAndFlush(any());
         }
 
@@ -142,10 +190,15 @@ class BookingServiceTest {
         void testSeatsAlreadyBooked() {
             BookingRequest.CreateBookingRequest req = new BookingRequest.CreateBookingRequest();
             req.setIdempotencyKey("idem-key-3");
-            req.setSeatDetailsIds(List.of(501L, 502L));
+            req.setEventUuid(EVENT_UUID.toString());
+            req.setSeatDetailsIds(List.of(SEAT_UUID_1.toString(), SEAT_UUID_2.toString()));
 
             when(bookingRepository.findByIdempotencyKey("idem-key-3")).thenReturn(Optional.empty());
             when(userRepository.findByEmail("john@example.com")).thenReturn(Optional.of(sampleUser()));
+            givenEvent("Jazz Festival");
+            SeatDetails seat1 = seat(SEAT_UUID_1, 501L, BigDecimal.valueOf(500000));
+            SeatDetails seat2 = seat(SEAT_UUID_2, 502L, BigDecimal.valueOf(500000));
+            when(seatDetailsRepository.findAllByUuidIn(any())).thenReturn(List.of(seat1, seat2));
             when(bookingDetailRepository.findActiveSeatDetailsIds(List.of(501L, 502L))).thenReturn(List.of(501L));
 
             assertThrows(SeatAlreadyBookedException.class, () ->
@@ -158,13 +211,16 @@ class BookingServiceTest {
         void testCreateBookingSuccess() {
             BookingRequest.CreateBookingRequest req = new BookingRequest.CreateBookingRequest();
             req.setIdempotencyKey("idem-key-4");
-            req.setSeatDetailsIds(List.of(501L));
+            req.setSeatDetailsIds(List.of(SEAT_UUID_1.toString()));
             req.setSeatNumbers(List.of("VIP-1"));
-            req.setPrice(BigDecimal.valueOf(750000));
-            req.setEventName("Jazz Festival");
+            req.setEventUuid(EVENT_UUID.toString());
 
             when(bookingRepository.findByIdempotencyKey("idem-key-4")).thenReturn(Optional.empty());
             when(userRepository.findByEmail("john@example.com")).thenReturn(Optional.of(sampleUser()));
+            givenEvent("Jazz Festival");
+            // harga 750000 datang dari seat_details, bukan dari request
+            SeatDetails seat1 = seat(SEAT_UUID_1, 501L, BigDecimal.valueOf(750000));
+            when(seatDetailsRepository.findAllByUuidIn(any())).thenReturn(List.of(seat1));
             when(bookingDetailRepository.findActiveSeatDetailsIds(List.of(501L))).thenReturn(Collections.emptyList());
             when(bookingRepository.saveAndFlush(any(Booking.class))).thenAnswer(i -> {
                 Booking b = i.getArgument(0);
@@ -172,16 +228,114 @@ class BookingServiceTest {
                 return b;
             });
 
-            Booking created = bookingService.createBooking(req, "john@example.com");
+            BookingDTO created = bookingService.createBooking(req, "john@example.com");
 
             assertNotNull(created);
             assertEquals("PENDING", created.getStatus());
             assertEquals("Jazz Festival", created.getEventName());
+            assertEquals(EVENT_UUID.toString(), created.getEventUuid());
             assertEquals(1, created.getBookingDetails().size());
             assertEquals(BigDecimal.valueOf(750000), created.getBookingDetails().get(0).getPrice());
             assertEquals("VIP-1", created.getBookingDetails().get(0).getSeatNumber());
 
+            assertEquals(501L, created.getBookingDetails().get(0).getSeatDetailsId());
+
             verify(bookingOutboxRepository).save(any(BookingOutbox.class));
+        }
+
+        @Test
+        @DisplayName("Throws 422 if seat has no price in seat_details")
+        void testSeatWithoutPrice() {
+            BookingRequest.CreateBookingRequest req = new BookingRequest.CreateBookingRequest();
+            req.setIdempotencyKey("idem-key-9");
+            req.setEventUuid(EVENT_UUID.toString());
+            req.setSeatDetailsIds(List.of(SEAT_UUID_1.toString()));
+
+            when(bookingRepository.findByIdempotencyKey("idem-key-9")).thenReturn(Optional.empty());
+            when(userRepository.findByEmail("john@example.com")).thenReturn(Optional.of(sampleUser()));
+            givenEvent("Jazz Festival");
+            SeatDetails seat1 = seat(SEAT_UUID_1, 501L, null);
+            when(seatDetailsRepository.findAllByUuidIn(any())).thenReturn(List.of(seat1));
+            when(bookingDetailRepository.findActiveSeatDetailsIds(List.of(501L))).thenReturn(Collections.emptyList());
+
+            ResponseStatusException ex = assertThrows(ResponseStatusException.class, () ->
+                bookingService.createBooking(req, "john@example.com")
+            );
+            assertEquals(HttpStatus.UNPROCESSABLE_CONTENT, ex.getStatusCode());
+            verify(bookingRepository, never()).saveAndFlush(any());
+        }
+
+        @Test
+        @DisplayName("Throws 400 if event UUID is malformed")
+        void testInvalidEventUuid() {
+            BookingRequest.CreateBookingRequest req = new BookingRequest.CreateBookingRequest();
+            req.setIdempotencyKey("idem-key-7");
+            req.setEventUuid("bukan-uuid");
+            req.setSeatDetailsIds(List.of(SEAT_UUID_1.toString()));
+
+            when(bookingRepository.findByIdempotencyKey("idem-key-7")).thenReturn(Optional.empty());
+            when(userRepository.findByEmail("john@example.com")).thenReturn(Optional.of(sampleUser()));
+
+            ResponseStatusException ex = assertThrows(ResponseStatusException.class, () ->
+                bookingService.createBooking(req, "john@example.com")
+            );
+            assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
+            verifyNoInteractions(eventRepository);
+        }
+
+        @Test
+        @DisplayName("Throws 404 if event UUID not found in events")
+        void testEventUuidNotFound() {
+            BookingRequest.CreateBookingRequest req = new BookingRequest.CreateBookingRequest();
+            req.setIdempotencyKey("idem-key-8");
+            req.setEventUuid(EVENT_UUID.toString());
+            req.setSeatDetailsIds(List.of(SEAT_UUID_1.toString()));
+
+            when(bookingRepository.findByIdempotencyKey("idem-key-8")).thenReturn(Optional.empty());
+            when(userRepository.findByEmail("john@example.com")).thenReturn(Optional.of(sampleUser()));
+            when(eventRepository.findByUuid(EVENT_UUID)).thenReturn(Optional.empty());
+
+            ResponseStatusException ex = assertThrows(ResponseStatusException.class, () ->
+                bookingService.createBooking(req, "john@example.com")
+            );
+            assertEquals(HttpStatus.NOT_FOUND, ex.getStatusCode());
+        }
+
+        @Test
+        @DisplayName("Throws 400 if seat UUID is malformed")
+        void testInvalidSeatUuid() {
+            BookingRequest.CreateBookingRequest req = new BookingRequest.CreateBookingRequest();
+            req.setIdempotencyKey("idem-key-5");
+            req.setEventUuid(EVENT_UUID.toString());
+            req.setSeatDetailsIds(List.of("bukan-uuid"));
+
+            when(bookingRepository.findByIdempotencyKey("idem-key-5")).thenReturn(Optional.empty());
+            when(userRepository.findByEmail("john@example.com")).thenReturn(Optional.of(sampleUser()));
+            givenEvent("Jazz Festival");
+
+            ResponseStatusException ex = assertThrows(ResponseStatusException.class, () ->
+                bookingService.createBooking(req, "john@example.com")
+            );
+            assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
+        }
+
+        @Test
+        @DisplayName("Throws 404 if seat UUID not found in seat_details")
+        void testSeatUuidNotFound() {
+            BookingRequest.CreateBookingRequest req = new BookingRequest.CreateBookingRequest();
+            req.setIdempotencyKey("idem-key-6");
+            req.setEventUuid(EVENT_UUID.toString());
+            req.setSeatDetailsIds(List.of(SEAT_UUID_1.toString()));
+
+            when(bookingRepository.findByIdempotencyKey("idem-key-6")).thenReturn(Optional.empty());
+            when(userRepository.findByEmail("john@example.com")).thenReturn(Optional.of(sampleUser()));
+            givenEvent("Jazz Festival");
+            when(seatDetailsRepository.findAllByUuidIn(any())).thenReturn(Collections.emptyList());
+
+            ResponseStatusException ex = assertThrows(ResponseStatusException.class, () ->
+                bookingService.createBooking(req, "john@example.com")
+            );
+            assertEquals(HttpStatus.NOT_FOUND, ex.getStatusCode());
         }
     }
 

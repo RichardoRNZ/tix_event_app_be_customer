@@ -34,7 +34,7 @@ public class OTPService {
     private int expiryMinutes;
 
     @Value("${app.otp.resend-cooldown-seconds:60}")
-    private int resendCooldownSeconds;
+    private int resendCooldownSeconds; 
 
     private final EmailOtpRepository otpRepository;
     private final UserRepository userRepository;

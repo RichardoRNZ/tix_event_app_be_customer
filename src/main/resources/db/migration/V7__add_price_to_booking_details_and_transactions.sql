@@ -1,2 +1,2 @@
-ALTER TABLE booking_details ADD COLUMN price NUMERIC(15, 2);
-ALTER TABLE transactions ADD COLUMN total_price NUMERIC(15, 2);
+ALTER TABLE booking_details ADD COLUMN IF NOT EXISTS price NUMERIC(15, 2);
+ALTER TABLE transactions ADD COLUMN IF NOT EXISTS total_price NUMERIC(15, 2);

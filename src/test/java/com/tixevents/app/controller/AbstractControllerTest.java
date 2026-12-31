@@ -4,13 +4,16 @@ import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.UUID;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.tixevents.app.entity.Booking;
 import com.tixevents.app.entity.BookingDetail;
+import com.tixevents.app.entity.Event;
 import com.tixevents.app.entity.User;
 import com.tixevents.app.repository.UserRepository;
 import com.tixevents.app.repository.UserTokenRepository;
@@ -79,6 +82,15 @@ abstract class AbstractControllerTest {
         return u;
     }
 
+    /** Event immutable (tanpa setter), jadi field diisi lewat reflection. */
+    protected static Event eventEntity(Long id, String name) {
+        Event e = new Event();
+        ReflectionTestUtils.setField(e, "id", id);
+        ReflectionTestUtils.setField(e, "uuid", UUID.nameUUIDFromBytes(("event-" + id).getBytes()));
+        ReflectionTestUtils.setField(e, "name", name);
+        return e;
+    }
+
     protected static Booking booking(Long id, User owner, String status) {
         Booking b = new Booking();
         b.setId(id);
@@ -87,7 +99,7 @@ abstract class AbstractControllerTest {
         b.setStatus(status);
         b.setDate(LocalDateTime.now());
         b.setUserName(owner.getName());
-        b.setEventName("Symphony of The Night");
+        b.setEvent(eventEntity(1L, "Symphony of The Night"));
         BookingDetail d = new BookingDetail();
         d.setId(id * 10);
         d.setSeatDetailsId(100L + id);

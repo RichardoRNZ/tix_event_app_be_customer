@@ -9,9 +9,12 @@ import org.mapstruct.Mapping;
 public interface BookingMapper {
     
     @Mapping(source = "user.id", target = "userId")
+    @Mapping(source = "event.uuid", target = "eventUuid")
+    @Mapping(source = "event.name", target = "eventName")
     @Mapping(target = "totalPrice", ignore = true)
     BookingDTO toDto(Booking booking);
 
     @Mapping(source = "userId", target = "user.id")
+    @Mapping(target = "event", ignore = true)
     Booking toEntity(BookingDTO bookingDTO);
 }
